@@ -20,7 +20,8 @@ import { Avatar, AvatarFallback } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
-import { advanceOnlineRound, createRoom, getCurrentPlayerId, getGameSocket, getPublicRooms, joinRoom, makeOnlineMove, setRoomReady, startRoom } from "../services/gameService";
+import { Input } from "../components/ui/input";
+import { advanceOnlineRound, configureGameServer, createRoom, getConfiguredGameServerUrl, getCurrentPlayerId, getGameSocket, getPublicRooms, joinRoom, makeOnlineMove, returnOnlineRoomToLobby, setRoomReady, startRoom } from "../services/gameService";
 import { getGameResult, getNextMark } from "../services/gameRules";
 import { AVATAR_COLORS, DEFAULT_AVATAR_COLOR, DEFAULT_AVATAR_EMOJI } from "../lib/playerAvatar";
 
@@ -71,17 +72,26 @@ export default function GamePage() {
   const [turn, setTurn] = useState("X");
   const [room, setRoom] = useState(null);
   const [playerId, setPlayerId] = useState(null);
-  const [localPlayers, setLocalPlayers] = useState([]);
-  const [localActiveIds, setLocalActiveIds] = useState([]);
+  const [localPlayers, setLocalPlayers] = useState(() => [
+    makeLocalPlayer("local-player-1", "Player 1"),
+    makeLocalPlayer("local-player-2", "Player 2", "🐯", AVATAR_COLORS[0].value),
+  ]);
+  const [localActiveIds, setLocalActiveIds] = useState(["local-player-1", "local-player-2"]);
   const [localQueueIds, setLocalQueueIds] = useState([]);
   const [localRound, setLocalRound] = useState(1);
   const [localWinnerId, setLocalWinnerId] = useState(null);
   const [localRoundFinished, setLocalRoundFinished] = useState(false);
-  const [dialog, setDialog] = useState("start");
-  const [hasStarted, setHasStarted] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [hasStarted, setHasStarted] = useState(true);
   const [offlinePlayerCount, setOfflinePlayerCount] = useState(2);
   const [randomizeFirstTurn, setRandomizeFirstTurn] = useState(true);
   const [error, setError] = useState("");
+  const [onlineServerHelp, setOnlineServerHelp] = useState(false);
+  const [isCheckingOnline, setIsCheckingOnline] = useState(false);
+  const [onlineServerError, setOnlineServerError] = useState("");
+  const [gameServerUrl, setGameServerUrl] = useState(() => getConfiguredGameServerUrl());
+  const [isSecurePage, setIsSecurePage] = useState(false);
+  const [socketRevision, setSocketRevision] = useState(0);
   const [copied, setCopied] = useState(false);
   const [publicRooms, setPublicRooms] = useState([]);
   const [selectedRoomCode, setSelectedRoomCode] = useState("");
@@ -98,7 +108,10 @@ export default function GamePage() {
   const result = useMemo(() => getGameResult(board), [board]);
   const winnerId = room?.winnerId ?? localWinnerId;
   const roundFinished = room ? room.status === "match-finished" || room.status === "complete" : localRoundFinished;
-  const tournamentFinished = room?.status === "complete";
+  const isFinalMatchOfRound = Boolean(room && room.roundMatchesPlayed + 1 >= room.roundMatchesTotal);
+  const willCompleteTournament = Boolean(room && room.status === "match-finished" && isFinalMatchOfRound && room.round >= room.maxRounds);
+  const shouldReturnToLobby = Boolean(room && (room.status === "complete" || willCompleteTournament));
+  const tournamentFinished = room?.status === "complete" || willCompleteTournament;
   const isDraw = roundFinished && !winnerId;
   const winner = winnerId ? playerById.get(winnerId) : undefined;
   const isActivePlayer = room && playerId ? activePlayerIds[turn === "X" ? 0 : 1] === playerId : false;
@@ -108,18 +121,49 @@ export default function GamePage() {
   const waitingForPlayers = mode === "online" && room?.status === "lobby";
   const isRoomHost = Boolean(room && playerId && room.hostId === playerId);
   const allRoomPlayersReady = Boolean(room && room.players.length >= 2 && room.players.every((player) => player.connected && player.ready));
+  const advanceButtonDisabled = Boolean(room && (shouldReturnToLobby ? !isRoomHost : winnerId ? winnerId !== playerId : !isRoomHost));
+  const advanceButtonText = !room
+    ? localWinnerId && localQueueIds.length ? "Next match · next challenger" : "Play again"
+    : shouldReturnToLobby
+      ? isRoomHost ? "Back to lobby" : "Waiting for host to return to lobby"
+      : winnerId
+      ? winnerId !== playerId
+        ? `Waiting for ${winner?.name ?? "the winner"} to continue`
+        : "Play Again"
+      : isRoomHost ? "Play Again" : "Waiting for host to continue";
 
   useEffect(() => { roomRef.current = room; }, [room]);
   useEffect(() => { playerIdRef.current = playerId; }, [playerId]);
 
   useEffect(() => {
-    if (mode !== "online" || room?.code) return;
-    const socket = getGameSocket();
-    const onPublicRooms = (updatedRooms) => setPublicRooms(updatedRooms);
-    socket.on("public:rooms", onPublicRooms);
-    getPublicRooms().then(setPublicRooms).catch(() => setPublicRooms([]));
-    return () => socket.off("public:rooms", onPublicRooms);
-  }, [mode, room?.code]);
+    if (!roundFinished || !winnerId || typeof window === "undefined") return undefined;
+    let cancelled = false;
+
+    void import("canvas-confetti").then(({ default: fireConfetti }) => {
+      if (cancelled || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+      const fireCannon = (angle, origin) => {
+        const sharedOptions = {
+          colors: ["#e4572e", "#f4b942", "#2a9d8f", "#367bc7", "#8a5cf6", "#f16c9b"],
+          decay: 0.94,
+          disableForReducedMotion: true,
+          gravity: 0.82,
+          origin,
+          shapes: ["square", "circle"],
+          ticks: 320,
+          zIndex: 60,
+        };
+
+        fireConfetti({ ...sharedOptions, angle: 90, particleCount: 14, spread: 94, startVelocity: 34 });
+        fireConfetti({ ...sharedOptions, angle, particleCount: 42, spread: 48, startVelocity: 60 });
+      };
+
+      fireCannon(45, { x: 0.02, y: 0.97 });
+      fireCannon(135, { x: 0.98, y: 0.97 });
+    }).catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [roundFinished, winnerId]);
 
   useEffect(() => {
     const socket = getGameSocket();
@@ -142,6 +186,13 @@ export default function GamePage() {
 
     socket.on("room:update", onRoomUpdate);
     socket.on("connect", onConnect);
+    return () => {
+      socket.off("room:update", onRoomUpdate);
+      socket.off("connect", onConnect);
+    };
+  }, [socketRevision]);
+
+  useEffect(() => {
     const savedRoomCode = sessionStorage.getItem("tic-tac-toe-room-code");
     const savedPlayerId = getCurrentPlayerId();
     if (savedRoomCode) {
@@ -161,11 +212,16 @@ export default function GamePage() {
         setDialog(null);
       }).catch(() => sessionStorage.removeItem("tic-tac-toe-room-code"));
     }
-    return () => {
-      socket.off("room:update", onRoomUpdate);
-      socket.off("connect", onConnect);
-    };
   }, []);
+
+  useEffect(() => {
+    if (mode !== "online" || room?.code) return;
+    const socket = getGameSocket();
+    const onPublicRooms = (updatedRooms) => setPublicRooms(updatedRooms);
+    socket.on("public:rooms", onPublicRooms);
+    getPublicRooms().then(setPublicRooms).catch(() => setPublicRooms([]));
+    return () => socket.off("public:rooms", onPublicRooms);
+  }, [mode, room?.code]);
 
   const statusText = winner
     ? `${winner.name} wins the match.`
@@ -214,6 +270,7 @@ export default function GamePage() {
     setOfflinePlayerCount(Math.max(2, Math.min(4, localPlayers.length || 2)));
     setDialog("offline-setup");
     setError("");
+    setOnlineServerHelp(false);
   }
 
   function startOfflineGame({ playerCount, randomizeFirstTurn: shouldRandomize }) {
@@ -257,9 +314,10 @@ export default function GamePage() {
 
   function backToStart() {
     setMode("local");
-    setHasStarted(false);
-    setDialog("start");
+    setHasStarted(true);
+    setDialog(null);
     setError("");
+    setOnlineServerHelp(false);
   }
 
   function closePlayerDialog() {
@@ -271,9 +329,56 @@ export default function GamePage() {
   }
 
   function switchToOnline() {
-    setMode("online");
+    if (onlineServerHelp) return;
     setError("");
-    if (!room) setDialog("online-lobby");
+    setOnlineServerError("");
+    setGameServerUrl(getConfiguredGameServerUrl());
+    setIsSecurePage(window.location.protocol === "https:");
+    setDialog(null);
+    setOnlineServerHelp(true);
+  }
+
+  async function connectToGameServer(url) {
+    setIsCheckingOnline(true);
+    setOnlineServerError("");
+    try {
+      if (typeof url === "string") {
+        const cleanUrl = url.trim().replace(/\/+$/, "");
+        if (cleanUrl) {
+          let parsedUrl;
+          try {
+            parsedUrl = new URL(cleanUrl);
+          } catch {
+            throw new Error("Enter a valid backend URL, such as https://your-server.example.com.");
+          }
+          const currentHttpOrigin = typeof window !== "undefined"
+            && window.location.protocol === "http:"
+            && parsedUrl.protocol === "http:"
+            && parsedUrl.origin === window.location.origin;
+          if (parsedUrl.protocol !== "https:" && !currentHttpOrigin) {
+            throw new Error("Use an HTTPS backend URL. HTTP is allowed only for the current site origin.");
+          }
+          if (parsedUrl.pathname !== "/" || parsedUrl.search || parsedUrl.hash) {
+            throw new Error("Enter the backend base URL only, without a path such as /socket.io.");
+          }
+        }
+
+        configureGameServer(cleanUrl);
+        setSocketRevision((revision) => revision + 1);
+        setGameServerUrl(cleanUrl || getConfiguredGameServerUrl());
+      }
+
+      setPublicRooms(await getPublicRooms());
+      setOnlineServerHelp(false);
+      setMode("online");
+      if (!room) setDialog("online-lobby");
+    } catch (connectionError) {
+      setOnlineServerHelp(true);
+      setOnlineServerError(connectionError.message || "Could not connect to that Socket.IO backend.");
+      if (typeof url !== "string") setGameServerUrl(getConfiguredGameServerUrl());
+    } finally {
+      setIsCheckingOnline(false);
+    }
   }
 
   function openJoinDialog(roomCode = "") {
@@ -310,6 +415,19 @@ export default function GamePage() {
       setTurn(updatedRoom.turn);
     } catch (startError) {
       setError(startError.message || "The game could not start.");
+    }
+  }
+
+  async function handleBackToLobby() {
+    if (!room || !playerId || !isRoomHost) return;
+    try {
+      const updatedRoom = await returnOnlineRoomToLobby(room.code, playerId);
+      roomRef.current = updatedRoom;
+      setRoom(updatedRoom);
+      setBoard(updatedRoom.board);
+      setTurn(updatedRoom.turn);
+    } catch (lobbyError) {
+      setError(lobbyError.message || "Could not return everyone to the lobby.");
     }
   }
 
@@ -419,10 +537,12 @@ export default function GamePage() {
           {hasStarted && (
             <>
               <div className="flex rounded-lg bg-secondary p-1">
-                <Button variant={mode === "local" ? "default" : "ghost"} size="sm" onClick={chooseOfflineSetup}>Pass &amp; play</Button>
-                <Button variant={mode === "online" ? "default" : "ghost"} size="sm" onClick={switchToOnline}>Online room</Button>
+                <Button variant={mode === "local" && !onlineServerHelp ? "default" : "ghost"} size="sm" onClick={chooseOfflineSetup}>Pass &amp; play</Button>
+                <Button variant={mode === "online" || onlineServerHelp ? "default" : "ghost"} size="sm" disabled={isCheckingOnline} onClick={switchToOnline}>
+                  {isCheckingOnline ? <><LoaderCircle className="size-4 animate-spin" />Checking server</> : "Online room"}
+                </Button>
               </div>
-              <div className="flex flex-wrap justify-center gap-3">
+              {!onlineServerHelp && <div className="flex flex-wrap justify-center gap-3">
                 {mode === "local" ? (
                   <>
                     <Button onClick={() => resetOfflineGame()}><RotateCcw className="size-4" />Reset round</Button>
@@ -439,13 +559,39 @@ export default function GamePage() {
                     <Button variant="outline" onClick={() => { setSelectedRoomCode(""); setDialog("online-lobby"); setError(""); }}>Join with code</Button>
                   </>
                 )}
-              </div>
+              </div>}
             </>
           )}
           {error && <InlineNotice>{error}</InlineNotice>}
+          {onlineServerHelp && <div role="alert" className="w-full max-w-2xl rounded-md border border-amber-300 bg-amber-50 p-4 text-left text-sm text-foreground">
+            <p className="font-bold">Choose how to connect online</p>
+            <p className="mt-1 text-muted-foreground">Enter the HTTPS base URL of a compatible Node.js Socket.IO backend. The online lobby opens only after the connection is verified. This game does not use API keys.</p>
+            <form className="mt-3 space-y-2" onSubmit={(event) => { event.preventDefault(); void connectToGameServer(gameServerUrl); }}>
+              <label className="block space-y-2 text-sm font-medium" htmlFor="game-server-url">Backend URL</label>
+              <Input id="game-server-url" type="url" inputMode="url" autoComplete="url" placeholder="https://your-server.example.com" value={gameServerUrl} onChange={(event) => setGameServerUrl(event.target.value)} aria-describedby="game-server-url-help" />
+              <p id="game-server-url-help" className="text-xs text-muted-foreground">Use the base URL only, without /socket.io. Cloud backends must use HTTPS; HTTP is allowed only for this same site origin. This field is editable, saved in this browser, and can be changed whenever your backend URL changes.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={isCheckingOnline || !gameServerUrl.trim()}>
+                  {isCheckingOnline ? <><LoaderCircle className="size-4 animate-spin" />Checking connection</> : "Connect and continue"}
+                </Button>
+                {!isSecurePage && <Button type="button" variant="outline" disabled={isCheckingOnline} onClick={() => void connectToGameServer(window.location.origin)}>Connect to local server</Button>}
+                <Button type="button" variant="ghost" disabled={isCheckingOnline} onClick={() => { setOnlineServerHelp(false); setOnlineServerError(""); setMode("local"); setDialog(null); }}>Continue offline</Button>
+              </div>
+            </form>
+            {onlineServerError && <p role="status" className="mt-2 text-sm font-semibold text-destructive">{onlineServerError}</p>}
+            <p className="mt-4 text-muted-foreground">To run a local server:</p>
+            <ol className="mt-2 list-decimal space-y-1 pl-5">
+              <li>Clone the repository: <code className="rounded bg-white px-1">git clone https://github.com/violachandra2806/tic-tac-toe.git</code></li>
+              <li>Open the project folder: <code className="rounded bg-white px-1">cd tic-tac-toe</code></li>
+              <li>Install packages: <code className="rounded bg-white px-1">npm install</code></li>
+              <li>Start the app and socket server: <code className="rounded bg-white px-1">npm run dev</code></li>
+              <li>Open <code className="rounded bg-white px-1">http://localhost:7000</code>, choose Online room, then select Connect to local server.</li>
+            </ol>
+            <p className="mt-2 text-muted-foreground">Keep the terminal running. No API key is used. You may instead deploy the Node.js service and set <code className="rounded bg-white px-1">NEXT_PUBLIC_GAME_SERVER_URL</code> in Vercel. Keep one server instance because room data is stored in memory.</p>
+          </div>}
         </section>
 
-        {hasStarted ? (
+        {hasStarted && !onlineServerHelp ? (
         <section className="grid w-full max-w-6xl grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,560px)_minmax(0,1fr)]">
           {room?.status === "lobby" ? (
             <Card className="w-full lg:col-start-2">
@@ -503,10 +649,22 @@ export default function GamePage() {
                 </button>}
               </div>
 
-              <p className={`flex min-h-7 items-center justify-center gap-2 text-center text-sm font-bold ${statusText === "YOUR_TURN" || statusText === "TURN" ? "rounded-full bg-emerald-50 px-3 text-emerald-800 ring-1 ring-emerald-200" : statusText === "WAITING_OPPONENT" ? "rounded-full bg-red-50 px-3 text-red-700 ring-1 ring-red-200" : "text-muted-foreground"}`} aria-live="polite">
-                {room && activePlayers.some((player) => !player.connected) && <WifiOff className="size-4" />}
-                {statusText === "YOUR_TURN" ? "Your Turn" : statusText === "WAITING_OPPONENT" ? "Waiting for Opponent" : statusText === "TURN" ? <><PandaMark mark={turn} className="size-9" /><span>TO PLAY</span></> : statusText}
-              </p>
+              {roundFinished && winner ? (
+                <div className="winner-banner-arrive flex w-full max-w-[470px] items-center justify-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-left shadow-sm" aria-live="polite">
+                  <Crown className="size-6 shrink-0 fill-amber-400 text-amber-600" aria-hidden="true" />
+                  <ProfileAvatar player={winner} size="size-12 ring-2 ring-amber-200" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-black uppercase text-amber-700">{tournamentFinished ? "Tournament champion" : "Round winner"}</p>
+                    <p className="winner-name-breathe truncate text-xl font-black text-foreground sm:text-2xl">{winner.name}</p>
+                    <p className="text-xs text-amber-800">Victory! {tournamentFinished ? "Top of the leaderboard." : "Ready for the next match."}</p>
+                  </div>
+                </div>
+              ) : (
+                <p className={`flex min-h-7 items-center justify-center gap-2 text-center text-sm font-bold ${statusText === "YOUR_TURN" || statusText === "TURN" ? "rounded-full bg-emerald-50 px-3 text-emerald-800 ring-1 ring-emerald-200" : statusText === "WAITING_OPPONENT" ? "rounded-full bg-red-50 px-3 text-red-700 ring-1 ring-red-200" : "text-muted-foreground"}`} aria-live="polite">
+                  {room && activePlayers.some((player) => !player.connected) && <WifiOff className="size-4" />}
+                  {statusText === "YOUR_TURN" ? "Your Turn" : statusText === "WAITING_OPPONENT" ? "Waiting for Opponent" : statusText === "TURN" ? <><PandaMark mark={turn} className="size-9" /><span>TO PLAY</span></> : statusText}
+                </p>
+              )}
 
               <div className="grid aspect-square w-full max-w-[470px] grid-cols-3 grid-rows-3 overflow-hidden border border-input bg-card/80" role="grid" aria-label="Tic-Tac-Toe board">
                 {board.map((cell, index) => {
@@ -528,13 +686,14 @@ export default function GamePage() {
                 })}
               </div>
 
-              {room?.status === "complete" ? (
-                <p className="text-sm font-bold text-primary">Tournament complete{winner ? ` · ${winner.name} is the final match winner` : ""}</p>
-              ) : roundFinished ? (
-                <Button className="w-full max-w-[470px]" disabled={Boolean(room && (winnerId ? winnerId !== playerId : !isRoomHost))} onClick={() => void advanceRound()}>
-                  {room && !winnerId ? "Host: advance after the draw" : room && winnerId !== playerId ? <><LoaderCircle className="size-4 animate-spin" />Waiting for the winner</> : room && room.roundMatchesPlayed + 1 >= room.roundMatchesTotal ? room.round >= room.maxRounds ? "Finish tournament" : `Start round ${room.round + 1}` : "Next match"}
-                  {!room && (queuePlayers.length ? <><Crown className="size-4" />Winner: next challenger</> : "Start next round")}
-                </Button>
+              {roundFinished ? (
+                <div className="flex w-full max-w-[470px] flex-col gap-3">
+                  {shouldReturnToLobby && <p className="text-sm font-bold text-primary">Tournament complete</p>}
+                  <Button className="w-full" disabled={advanceButtonDisabled} onClick={() => void (shouldReturnToLobby ? handleBackToLobby() : advanceRound())}>
+                  {advanceButtonDisabled && <LoaderCircle className="size-4 animate-spin" />}
+                  {advanceButtonText}
+                  </Button>
+                </div>
               ) : <p className="text-xs text-muted-foreground">{room ? <><Wifi className="mr-1 inline size-3" />Moves update live for everyone in this room.</> : "Pass the screen after every turn."}</p>}
             </CardContent>
           </Card>
@@ -613,7 +772,7 @@ export default function GamePage() {
           </>
           )}
         </section>
-        ) : (
+        ) : !hasStarted ? (
           <section className="flex w-full max-w-6xl justify-center">
             <Card className="w-full max-w-md">
               <CardContent className="flex flex-col items-center gap-4 p-5 text-center sm:p-7">
@@ -631,12 +790,11 @@ export default function GamePage() {
               </CardContent>
             </Card>
           </section>
-        )}
+        ) : null}
       </div>
 
       <footer className="flex min-h-14 flex-col items-center justify-center gap-1 border-t border-border text-center text-xs text-muted-foreground">
         <span>Made by <a href="https://github.com/violachandra2806" target="_blank" rel="noreferrer" className="font-semibold text-primary underline-offset-4 hover:underline">@violachandra2806</a>. @2026</span>
-        {room && <button type="button" onClick={() => void copyRoomCode()} aria-label={`Copy room code ${room.code}`} className="inline-flex items-center gap-1 font-mono font-bold transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-primary"><Copy className="size-3.5" aria-hidden="true" />Room {room.code} · share the code to invite players</button>}
       </footer>
 
       {copied && <div role="status" className="fixed bottom-5 left-1/2 z-40 -translate-x-1/2 rounded-md bg-foreground px-4 py-2 text-sm text-background shadow-lg">Room code copied</div>}

@@ -52,6 +52,10 @@ body {
 button, input { font: inherit; }
 .mark-in { animation: mark-in 420ms cubic-bezier(0.18, 0.89, 0.32, 1.28); }
 @keyframes mark-in { from { opacity: 0; transform: scale(0.35) rotate(-12deg); } 75% { opacity: 1; transform: scale(1.08) rotate(2deg); } to { opacity: 1; transform: scale(1) rotate(0); } }
+.winner-banner-arrive { animation: winner-banner-arrive 520ms cubic-bezier(0.18, 0.89, 0.32, 1.15) both; }
+.winner-name-breathe { display: inline-block; transform-origin: left center; animation: winner-name-breathe 1.6s ease-in-out infinite; }
+@keyframes winner-banner-arrive { from { opacity: 0; transform: translateY(10px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes winner-name-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

@@ -165,7 +165,7 @@ export default function PlayerModal({
                   <CardDescription>Players will see this in the room.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4 p-4 pt-2">
-                  <label className="block space-y-1.5 pb-2 text-sm font-medium" htmlFor="player-name">
+                  <label className="block space-y-2 pb-2 text-sm font-medium" htmlFor="player-name">
                     Player name
                     <Input id="player-name" autoFocus maxLength={18} value={name} onChange={(event) => setName(event.target.value)} />
                   </label>
@@ -271,7 +271,7 @@ export default function PlayerModal({
             </div>
           ) : (
             <div className="space-y-4">
-              <label className="block space-y-1.5 pb-2 text-sm font-medium" htmlFor="player-name">
+              <label className="block space-y-2 pb-2 text-sm font-medium" htmlFor="player-name">
                 Player name
                 <Input id="player-name" autoFocus maxLength={18} value={name} onChange={(event) => setName(event.target.value)} />
               </label>

@@ -283,6 +283,32 @@ app.prepare().then(() => {
       sendRoom(io, room, callback);
     });
 
+    socket.on("room:return-to-lobby", (input, callback) => {
+      const room = findRoom(input?.code);
+      if (!room) return sendError(callback, "That room was not found.");
+      if (input.playerId !== room.hostId) return sendError(callback, "Only the room host can return everyone to the lobby.");
+
+      const finalMatch = room.status === "match-finished"
+        && room.roundMatchesPlayed + 1 >= room.players.size - 1
+        && room.round >= room.maxRounds;
+      if (room.status !== "complete" && !finalMatch) {
+        return sendError(callback, "The tournament must be complete before returning to the lobby.");
+      }
+      if (finalMatch) advanceRound(room);
+
+      for (const player of room.players.values()) player.ready = false;
+      room.activePlayerIds = [];
+      room.queuePlayerIds = [];
+      room.board = Array(9).fill(null);
+      room.turn = "X";
+      room.winnerId = null;
+      room.tournamentWinnerId = null;
+      room.round = 1;
+      room.roundMatchesPlayed = 0;
+      room.status = "lobby";
+      sendRoom(io, room, callback);
+    });
+
     socket.on("disconnect", () => {
       for (const room of rooms.values()) {
         for (const player of room.players.values()) {
